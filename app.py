@@ -65,8 +65,8 @@ def result_table(f, key, overview=False):
         "Check source": "Check source",
     }
     view = pd.DataFrame({
+        "Date": f.operation_date.dt.date.tolist(),
         "Tenor": [b.tenor_label(r.security_type, r.maturity_bucket) for _, r in f.iterrows()],
-        "Date": f.operation_date.dt.strftime("%d %b %Y").tolist(),
         "Max": (f.max_par_amt_redeemed / 1e9).tolist(),
         "Offered": (f.total_par_amt_offered / 1e9).tolist(),
         "Accepted": (f.total_par_amt_accepted / 1e9).tolist(),
@@ -90,6 +90,7 @@ def result_table(f, key, overview=False):
     formats = {c: "{:,.3f}" for c in ["Max", "Offered", "Accepted", "Shortfall"]}
     formats.update({"Util.": "{:.1f}%", "Offer/cover": "{:.2f}x"})
     config = {
+        "Date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
         "Max": st.column_config.NumberColumn("Max", help="Maximum announced par amount, USD bln", format="%.3f"),
         "Offered": st.column_config.NumberColumn("Offered", help="Total par offered, USD bln", format="%.3f"),
         "Accepted": st.column_config.NumberColumn("Accepted", help="Total par accepted, USD bln", format="%.3f"),
@@ -195,13 +196,35 @@ def scope(ops, purpose, key, precision):
         st.info("No results in this category.")
         return
     groups = b.tenor_groups(f)
-    selected = st.selectbox(
+    tenor_control, date_control = st.columns(2)
+    selected = tenor_control.selectbox(
         "Tenor", [None, *groups], key=f"{key}_tenor",
         format_func=lambda group: "All tenors — latest results" if group is None else b.tenor_label(*group),
         placeholder="All tenors — latest results",
     )
+    period = date_control.selectbox(
+        "Date range",
+        ["All dates", "Last 7 days", "Last 30 days", "Last 90 days",
+         "Last 6 months", "Last 12 months", "Year to date", "Custom range"],
+        key=f"{key}_date_period",
+    )
+    today = datetime.now(ET).date()
+    if period == "Custom range":
+        first = f.operation_date.min().date()
+        last = max(today, f.operation_date.max().date())
+        dates = st.date_input(
+            "Custom date range", value=(first, last), min_value=first, max_value=last,
+            format="DD/MM/YYYY", key=f"{key}_custom_range",
+        )
+        if not isinstance(dates, (tuple, list)) or len(dates) != 2:
+            st.caption("Select a start and an end date.")
+            return
+        start_date, end_date = dates
+    else:
+        start_date, end_date = b.date_bounds(period, today)
+    f = b.filter_operation_dates(f, start_date, end_date)
     latest = f[f.complete]
-    st.caption("Amounts in USD bln · Orange = purchases below maximum · Issues = accepted / eligible")
+    st.caption("Newest first · USD bln · Orange = purchases below maximum · Issues = accepted / eligible")
     if selected is None:
         overview = b.latest_by_tenor(f)
         result_table(overview, key, overview=True)
@@ -217,8 +240,10 @@ def scope(ops, purpose, key, precision):
         result_headline(row, precision)
         with st.expander("Previous result, six-operation average & historical charts"):
             show_comparison(ops, row, key)
+            if period != "All dates":
+                st.caption("Prior-operation comparisons use all available earlier results; charts and downloadable history respect the date filter.")
             if st.checkbox("Show charts", key=f"{key}_show_charts"):
-                show_charts(ops, row, key)
+                show_charts(history, row, key)
             if st.checkbox("Historical headline & recap", key=f"{key}_historical_copy"):
                 historic = select_operation(history, f"{key}_historic")
                 if historic is not None:

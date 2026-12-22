@@ -200,16 +200,37 @@ def tenor_groups(ops):
     return sorted(pairs.itertuples(index=False, name=None), key=tenor_sort_key)
 
 def latest_by_tenor(ops):
-    """Latest completed result per purpose, security and maturity bucket."""
+    """Latest completed result per purpose, security and maturity bucket, newest first."""
     completed = ops.loc[ops.complete].sort_values(
         ["operation_date", "start"], ascending=False
     )
-    latest = completed.drop_duplicates(GROUP)
-    ordered = sorted(latest.index, key=lambda i: (
-        latest.loc[i, "operation_type"],
-        tenor_sort_key((latest.loc[i, "security_type"], latest.loc[i, "maturity_bucket"]))
-    ))
-    return latest.loc[ordered].reset_index(drop=True)
+    return completed.drop_duplicates(GROUP).reset_index(drop=True)
+
+def filter_operation_dates(ops, start=None, end=None):
+    """Apply inclusive calendar-date bounds without altering other columns."""
+    dates = ops["operation_date"].dt.normalize()
+    mask = pd.Series(True, index=ops.index)
+    if start is not None:
+        mask &= dates.ge(pd.Timestamp(start).normalize())
+    if end is not None:
+        mask &= dates.le(pd.Timestamp(end).normalize())
+    return ops.loc[mask].sort_values(["operation_date", "start"], ascending=False)
+
+def date_bounds(period, today):
+    """Preset windows include the current date and use calendar days."""
+    today = pd.Timestamp(today).normalize()
+    if period == "All dates":
+        return None, None
+    if period == "Year to date":
+        return today.replace(month=1, day=1), today
+    days = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90,
+            "Last 6 months": None, "Last 12 months": None}
+    if period in ("Last 6 months", "Last 12 months"):
+        months = 6 if period == "Last 6 months" else 12
+        return today - pd.DateOffset(months=months), today
+    if period in days:
+        return today - pd.Timedelta(days=days[period] - 1), today
+    raise ValueError(f"Unknown date period: {period}")
 
 def format_money(amount, decimals=3, usd=False):
     if pd.isna(amount):

@@ -56,16 +56,36 @@ class BuybackTests(unittest.TestCase):
         f = b.prepare_operations(records)
         liq = f[f.operation_type.eq("Liquidity Support")]
         actual = b.latest_by_tenor(liq)
-        self.assertEqual(actual.maturity_bucket.tolist(), ["2Y TO 3Y", "10Y TO 20Y", "10Y TO 20Y"])
-        self.assertEqual(actual.security_type.tolist(), ["Nominal Coupons", "Nominal Coupons", "TIPS"])
+        self.assertEqual(actual.maturity_bucket.tolist(), ["10Y TO 20Y", "10Y TO 20Y", "2Y TO 3Y"])
+        self.assertEqual(actual.security_type.tolist(), ["Nominal Coupons", "TIPS", "Nominal Coupons"])
         self.assertEqual(actual.operation_date.dt.strftime("%Y-%m-%d").tolist(),
-                         ["2026-12-10", "2026-12-22", "2026-12-11"])
+                         ["2026-12-22", "2026-12-11", "2026-12-10"])
         self.assertEqual(len(b.latest_by_tenor(f)), 4)
         self.assertEqual(b.tenor_groups(liq), [
             ("Nominal Coupons", "2Y TO 3Y"),
             ("Nominal Coupons", "10Y TO 20Y"),
             ("TIPS", "10Y TO 20Y"),
         ])
+
+    def test_date_filter_inclusive_and_before_overview(self):
+        records = [
+            row("2026-12-22"), row("2026-12-01"),
+            row("2026-11-30", bucket="2Y to 3Y"),
+            row("2026-12-10", bucket="5Y to 7Y"),
+            row("2026-12-23", bucket="20Y to 30Y"),
+        ]
+        f = b.prepare_operations(records)
+        dates = b.filter_operation_dates(f, "2026-12-01", "2026-12-10")
+        self.assertEqual(dates.operation_date.dt.strftime("%Y-%m-%d").tolist(),
+                         ["2026-12-10", "2026-12-01"])
+        overview = b.latest_by_tenor(dates)
+        self.assertEqual(overview.maturity_bucket.tolist(), ["5Y TO 7Y", "10Y TO 20Y"])
+        self.assertTrue(b.filter_operation_dates(f, "2025-01-01", "2025-01-31").empty)
+        self.assertEqual(len(b.filter_operation_dates(f)), len(f))
+        start, end = b.date_bounds("Last 7 days", "2026-12-22")
+        self.assertEqual(str(start.date()), "2026-12-16")
+        self.assertEqual(str(end.date()), "2026-12-22")
+        self.assertEqual(b.date_bounds("All dates", "2026-12-22"), (None, None))
 
     def test_schedule_matching(self):
         xml=b'''<BuyBackCalendar><BuybackCalendarName>Test</BuybackCalendarName><StartDate>2026-12-01</StartDate><EndDate>2027-02-01</EndDate><BuybackCalendarDate><PurchaseBucketName>Nominal Coupons 10Y to 20Y</PurchaseBucketName><SecurityType>NOMINAL COUPONS</SecurityType><OperationType>Liquidity Support</OperationType><MinimumPurchaseAmountDollars>0</MinimumPurchaseAmountDollars><MaximumPurchaseAmountDollars>6000000000</MaximumPurchaseAmountDollars><AnnouncementDate>2026-12-21</AnnouncementDate><OperationDate>2026-12-22</OperationDate><SettlementDate>2026-12-23</SettlementDate><OperationStartTimeEasternUS>13:40</OperationStartTimeEasternUS><OperationEndTimeEasternUS>14:00</OperationEndTimeEasternUS></BuybackCalendarDate></BuyBackCalendar>'''

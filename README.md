@@ -12,7 +12,7 @@ For local use: install dependencies with python -m pip install -r requirements.t
 
 ## Features
 
-- Two main tabs: liquidity support and cash management. The default view has one latest completed result per tenor/security bucket (nominal coupons and TIPS kept separate); the tenor dropdown switches to full newest-first operation history.
+- Two main tabs: liquidity support and cash management. The default view has one latest completed result per tenor/security bucket (nominal coupons and TIPS kept separate); both overview and history are sorted newest-first. The tenor dropdown switches to operation history, and the date-range filter (including custom dates) applies to both; by default all dates are included.
 - Historical comparisons, charts and recap generation are available in the selected tenor's expandable section. Schedule, CUSIP analysis, small value operations and full CSV download are available on demand below the main tables.
 - Maximum par purchase amount, offers, purchases, unused capacity (in raw USD), and automatic shortfall flags.
 - Compare results only with preceding completed operations of the same operation type, security type and maturity bucket. Six-operation average excludes selected result; sample sizes are shown. Blue/orange historical flags use strict prior 90th/10th percentile crossings (at least six observations).
