@@ -45,6 +45,28 @@ class BuybackTests(unittest.TestCase):
         r=b.prepare_operations([row("2026-12-22",security="TIPS",bucket="1Y to 10Y")]).iloc[0]
         self.assertIn("TIPS 1-10-year",b.headline(r))
 
+    def test_latest_by_tenor_uses_completed_and_distinct_groups(self):
+        records = [
+            row("2026-12-22"), row("2026-11-20"),
+            row("2026-12-23", accepted=None, issues=None),
+            row("2026-12-10", bucket="2Y to 3Y"),
+            row("2026-12-11", security="TIPS"),
+            row("2026-12-12", purpose="Cash Management"),
+        ]
+        f = b.prepare_operations(records)
+        liq = f[f.operation_type.eq("Liquidity Support")]
+        actual = b.latest_by_tenor(liq)
+        self.assertEqual(actual.maturity_bucket.tolist(), ["2Y TO 3Y", "10Y TO 20Y", "10Y TO 20Y"])
+        self.assertEqual(actual.security_type.tolist(), ["Nominal Coupons", "Nominal Coupons", "TIPS"])
+        self.assertEqual(actual.operation_date.dt.strftime("%Y-%m-%d").tolist(),
+                         ["2026-12-10", "2026-12-22", "2026-12-11"])
+        self.assertEqual(len(b.latest_by_tenor(f)), 4)
+        self.assertEqual(b.tenor_groups(liq), [
+            ("Nominal Coupons", "2Y TO 3Y"),
+            ("Nominal Coupons", "10Y TO 20Y"),
+            ("TIPS", "10Y TO 20Y"),
+        ])
+
     def test_schedule_matching(self):
         xml=b'''<BuyBackCalendar><BuybackCalendarName>Test</BuybackCalendarName><StartDate>2026-12-01</StartDate><EndDate>2027-02-01</EndDate><BuybackCalendarDate><PurchaseBucketName>Nominal Coupons 10Y to 20Y</PurchaseBucketName><SecurityType>NOMINAL COUPONS</SecurityType><OperationType>Liquidity Support</OperationType><MinimumPurchaseAmountDollars>0</MinimumPurchaseAmountDollars><MaximumPurchaseAmountDollars>6000000000</MaximumPurchaseAmountDollars><AnnouncementDate>2026-12-21</AnnouncementDate><OperationDate>2026-12-22</OperationDate><SettlementDate>2026-12-23</SettlementDate><OperationStartTimeEasternUS>13:40</OperationStartTimeEasternUS><OperationEndTimeEasternUS>14:00</OperationEndTimeEasternUS></BuybackCalendarDate></BuyBackCalendar>'''
         _,_,_,s=b.parse_schedule(xml)

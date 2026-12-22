@@ -179,6 +179,38 @@ def bucket_label(value):
     unit = {"Y":"year", "MO":"month"}
     return f"{a}-{unit[au]} to {b}-{unit[bu]}"
 
+def tenor_label(security, bucket):
+    label = bucket_label(bucket)
+    return label if security == "Nominal Coupons" else f"{security} {label}"
+
+def tenor_sort_key(pair):
+    security, bucket = pair
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(Y|MO) TO (\d+(?:\.\d+)?)(Y|MO)", str(bucket).upper())
+    if match:
+        a, au, z, zu = match.groups()
+        bounds = (float(a) / (12 if au == "MO" else 1),
+                  float(z) / (12 if zu == "MO" else 1))
+    else:
+        bounds = (float("inf"), float("inf"))
+    return (security != "Nominal Coupons", security, *bounds, bucket)
+
+def tenor_groups(ops):
+    """Stable curve order, nominal coupons before TIPS."""
+    pairs = ops[["security_type", "maturity_bucket"]].drop_duplicates()
+    return sorted(pairs.itertuples(index=False, name=None), key=tenor_sort_key)
+
+def latest_by_tenor(ops):
+    """Latest completed result per purpose, security and maturity bucket."""
+    completed = ops.loc[ops.complete].sort_values(
+        ["operation_date", "start"], ascending=False
+    )
+    latest = completed.drop_duplicates(GROUP)
+    ordered = sorted(latest.index, key=lambda i: (
+        latest.loc[i, "operation_type"],
+        tenor_sort_key((latest.loc[i, "security_type"], latest.loc[i, "maturity_bucket"]))
+    ))
+    return latest.loc[ordered].reset_index(drop=True)
+
 def format_money(amount, decimals=3, usd=False):
     if pd.isna(amount):
         return "—"

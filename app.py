@@ -52,44 +52,58 @@ def status_css(v):
         return "color: #dc2626; font-weight: 700"
     return ""
 
-def table_results(f, key, limit=True):
+def result_table(f, key, overview=False):
     if f.empty:
-        st.info("No operations match the filters.")
+        st.info("No results for this selection.")
         return
-    export = f.copy()
+    status_labels = {
+        "Full purchase": "Full",
+        "Below maximum": "Below max",
+        "Insufficient offers": "Offers below max",
+        "Pending / no result": "Pending",
+        "Special announcement / no result": "No result",
+        "Check source": "Check source",
+    }
     view = pd.DataFrame({
-        "Date": f.operation_date.dt.strftime("%Y-%m-%d"),
-        "Type": f.operation_type, "Security": f.security_type,
-        "Bucket": f.maturity_bucket.map(b.bucket_label),
-        "Max (USD bln)": f.max_par_amt_redeemed / 1e9,
-        "Offered (USD bln)": f.total_par_amt_offered / 1e9,
-        "Accepted (USD bln)": f.total_par_amt_accepted / 1e9,
-        "Unused (USD bln)": f.unused / 1e9,
-        "Utilisation (%)": f.utilisation,
-        "Offer/cover (x)": f.offer_cover,
-        "Offer/capacity (x)": f.offer_capacity,
-        "Acceptance (%)": f.acceptance_rate,
-        "Accepted issues": f.nbr_issues_accepted,
-        "Eligible issues": f.nbr_issues_eligible,
-        "Status": f.status,
+        "Tenor": [b.tenor_label(r.security_type, r.maturity_bucket) for _, r in f.iterrows()],
+        "Date": f.operation_date.dt.strftime("%d %b %Y").tolist(),
+        "Max": (f.max_par_amt_redeemed / 1e9).tolist(),
+        "Offered": (f.total_par_amt_offered / 1e9).tolist(),
+        "Accepted": (f.total_par_amt_accepted / 1e9).tolist(),
+        "Shortfall": (f.unused / 1e9).tolist(),
+        "Util.": f.utilisation.tolist(),
+        "Offer/cover": f.offer_cover.tolist(),
+        "Issues": [f"{int(a)}/{int(e)}" if pd.notna(a) and pd.notna(e) else "—"
+                   for a, e in zip(f.nbr_issues_accepted, f.nbr_issues_eligible)],
+        "Status": f.status.map(lambda x: status_labels.get(x, x)).tolist(),
     })
-    count = st.selectbox("Rows to show", [15,30,60,"All"], index=1, key=f"{key}_n") if limit else "All"
-    if count != "All":
-        view = view.head(count)
+    if not overview:
+        view = view.drop(columns="Tenor")
     def flag_row(row):
         styles = [""] * len(row)
-        if row["Status"] in ("Below maximum","Insufficient offers"):
-            for c in ["Accepted (USD bln)","Unused (USD bln)","Utilisation (%)","Status"]:
-                styles[row.index.get_loc(c)] = status_css(row["Status"])
-        else:
-            styles[row.index.get_loc("Status")] = status_css(row["Status"])
+        if row["Status"] in ("Below max", "Offers below max"):
+            for col in ["Accepted", "Shortfall", "Util.", "Status"]:
+                styles[row.index.get_loc(col)] = status_css("Below maximum")
+        elif row["Status"] == "Check source":
+            styles[row.index.get_loc("Status")] = status_css("Check source")
         return styles
-    # Explicit formats preserve sensible display precision, while CSV retains raw USD.
-    formats = {c: "{:,.3f}" for c in view if "USD bln" in c}
-    formats.update({c:"{:.2f}" for c in view if "(%)" in c or "(x)" in c})
-    formats.update({"Accepted issues":"{:.0f}", "Eligible issues":"{:.0f}"})
-    st.dataframe(view.style.apply(flag_row, axis=1).format(formats, na_rep="—"), hide_index=True, width="stretch")
-    st.download_button("Download results CSV (raw USD)", export.to_csv(index=False).encode("utf-8"), f"{key}_buybacks.csv", "text/csv", key=f"{key}_csv")
+    formats = {c: "{:,.3f}" for c in ["Max", "Offered", "Accepted", "Shortfall"]}
+    formats.update({"Util.": "{:.1f}%", "Offer/cover": "{:.2f}x"})
+    config = {
+        "Max": st.column_config.NumberColumn("Max", help="Maximum announced par amount, USD bln", format="%.3f"),
+        "Offered": st.column_config.NumberColumn("Offered", help="Total par offered, USD bln", format="%.3f"),
+        "Accepted": st.column_config.NumberColumn("Accepted", help="Total par accepted, USD bln", format="%.3f"),
+        "Shortfall": st.column_config.NumberColumn("Shortfall", help="Maximum less accepted, USD bln", format="%.3f"),
+        "Util.": st.column_config.NumberColumn("Util.", help="Accepted / maximum", format="%.1f%%"),
+        "Offer/cover": st.column_config.NumberColumn("Offer/cover", help="Offered / accepted", format="%.2fx"),
+        "Issues": st.column_config.TextColumn("Issues", help="Accepted / eligible issues"),
+        "Status": st.column_config.TextColumn("Status", help="Orange: Treasury bought below its maximum"),
+    }
+    st.dataframe(
+        view.style.apply(flag_row, axis=1).format(formats, na_rep="—"),
+        hide_index=True, width="stretch", height=min(620, 36 * (len(view) + 1) + 4),
+        column_config=config, key=f"{key}_results",
+    )
 
 def show_comparison(ops, row, key):
     comp = b.comparison(ops, row)
@@ -159,68 +173,78 @@ def select_operation(f,key):
     selected = st.selectbox("Operation", list(lookup), format_func=lookup.get, key=f"{key}_op")
     return choices.loc[choices.id==selected].iloc[0]
 
-def show_operation(ops, r, key, precision):
-    st.subheader(f"{b.bucket_label(r.maturity_bucket)} · {r.security_type} · {r.operation_type}")
-    st.caption(f"Operation: {r.operation_date:%d %b %Y} | close: {r.get('operation_close_time_est','—')} ET | settlement: {r.get('settlement_date','—')}")
-    if r.status in ("Below maximum","Insufficient offers"):
-        st.warning(f"{r.status} — Treasury bought {b.format_money(r.unused,usd=True)} less than its maximum ({r.utilisation:.2f}% utilisation).")
-    elif r.status == "Full purchase":
-        st.success("Full purchase — Treasury accepted its announced maximum.")
-    else:
-        st.error("Check source values before publishing.")
-    cols = st.columns(4)
-    for col, field, name in zip(cols[:3], b.AMOUNTS, ["Maximum purchase","Amount offered","Amount accepted"]):
-        col.metric(name,b.format_money(r[field],usd=True))
-    cols[3].metric("Unused capacity",b.format_money(r.unused,usd=True))
-    cols = st.columns(4)
-    cols[0].metric("Capacity utilisation",b.format_metric(r.utilisation,"percent"))
-    cols[1].metric("Offer-to-cover",b.format_metric(r.offer_cover,"ratio"))
-    cols[2].metric("Offer-to-capacity",b.format_metric(r.offer_capacity,"ratio"))
-    cols[3].metric("Issues accepted",f"{int(r.nbr_issues_accepted)} / {int(r.nbr_issues_eligible)}")
-    st.markdown("**Headline**")
-    st.code(b.headline(r,precision),language=None,wrap_lines=True)
-    st.caption("Copy using the code box's copy icon. Offered-amount rounding is display only; calculations use unrounded data.")
-    comp = b.comparison(ops,r).set_index("field")
-    prior = b.prior_operations(ops,r)
-    recap = (f"BUYBACK: Treasury accepted {b.format_money(r.total_par_amt_accepted,usd=True)} of {b.format_money(r.total_par_amt_offered,usd=True)} offered "
-             f"in its {b.bucket_label(r.maturity_bucket)} {'TIPS ' if r.security_type=='TIPS' else ''}{r.operation_type.lower()} buyback "
-             f"(max. {b.format_money(r.max_par_amt_redeemed,usd=True)}). Offer-to-cover was {b.format_metric(r.offer_cover,'ratio')}")
-    if len(prior):
-        cv = comp.loc["offer_cover"]
-        recap += f" (prev. {b.format_metric(cv.Previous,'ratio')}, {min(6,len(prior))}-operation avg. {b.format_metric(cv['6-op avg'],'ratio')})"
-    recap += f", while utilisation was {r.utilisation:.2f}%. Treasury accepted {int(r.nbr_issues_accepted)} of {int(r.nbr_issues_eligible)} eligible issues."
-    if r.status in ("Below maximum","Insufficient offers"):
-        recap += f" Purchases fell short of the maximum by {b.format_money(r.unused,usd=True)}."
-    with st.expander("Copy recap"):
-        st.code(recap, language=None,wrap_lines=True)
-    links = [("Official result PDF","results_pdf"),("Final announcement","final_ann_pdf"),("Preliminary announcement","preliminary_ann_pdf")]
-    st.markdown(" · ".join(f"[{title}]({b.release_url(r,k)})" for title,k in links if b.release_url(r,k)))
-    show_comparison(ops,r,key)
-    show_charts(ops,r,key)
+def result_headline(r, precision):
+    if r is None:
+        return
+    tenor = b.tenor_label(r.security_type, r.maturity_bucket)
+    st.markdown(f"**Latest headline · {tenor} · {r.operation_date:%d %b %Y}**")
+    if r.status == "Check source":
+        st.warning("Check source values before publishing this headline.")
+    st.code(b.headline(r, precision), language=None, wrap_lines=True)
+    if r.status in ("Below maximum", "Insufficient offers"):
+        st.caption(f"Below maximum by {b.format_money(r.unused, usd=True)} ({r.utilisation:.2f}% utilisation).")
+    url = b.release_url(r)
+    if url:
+        st.caption(f"[Official result PDF]({url})")
 
-def scope(ops, scope_name, key, precision):
-    f = ops.copy()
-    if scope_name=="Liquidity support":
-        f=f[f.operation_type.eq("Liquidity Support")]
-    elif scope_name=="Cash management":
-        f=f[f.operation_type.eq("Cash Management")]
-    elif scope_name=="TIPS":
-        f=f[f.security_type.eq("TIPS")]
+def scope(ops, purpose, key, precision):
+    f = ops[ops.operation_type.eq(purpose)].sort_values(
+        ["operation_date", "start"], ascending=False
+    )
     if f.empty:
         st.info("No results in this category.")
         return
-    a,c,d = st.columns(3)
-    typ = a.selectbox("Operation type",["All"]+sorted(f.operation_type.unique()),key=f"{key}_type")
-    if typ!="All": f=f[f.operation_type.eq(typ)]
-    sec = c.selectbox("Security type",["All"]+sorted(f.security_type.unique()),key=f"{key}_sec")
-    if sec!="All": f=f[f.security_type.eq(sec)]
-    bucket=d.selectbox("Maturity bucket",["All"]+sorted(f.maturity_bucket.unique()),format_func=lambda x:x if x=="All" else b.bucket_label(x),key=f"{key}_bucket")
-    if bucket!="All": f=f[f.maturity_bucket.eq(bucket)]
-    selected=select_operation(f,key)
-    if selected is not None:
-        show_operation(ops,selected,key,precision)
-    st.subheader("Buyback results")
-    table_results(f,key)
+    groups = b.tenor_groups(f)
+    selected = st.selectbox(
+        "Tenor", [None, *groups], key=f"{key}_tenor",
+        format_func=lambda group: "All tenors — latest results" if group is None else b.tenor_label(*group),
+        placeholder="All tenors — latest results",
+    )
+    latest = f[f.complete]
+    st.caption("Amounts in USD bln · Orange = purchases below maximum · Issues = accepted / eligible")
+    if selected is None:
+        overview = b.latest_by_tenor(f)
+        result_table(overview, key, overview=True)
+        if not latest.empty:
+            result_headline(latest.iloc[0], precision)
+        return
+    security, bucket = selected
+    history = f[f.security_type.eq(security) & f.maturity_bucket.eq(bucket)]
+    completed = history[history.complete]
+    result_table(history, key)
+    if not completed.empty:
+        row = completed.iloc[0]
+        result_headline(row, precision)
+        with st.expander("Previous result, six-operation average & historical charts"):
+            show_comparison(ops, row, key)
+            if st.checkbox("Show charts", key=f"{key}_show_charts"):
+                show_charts(ops, row, key)
+            if st.checkbox("Historical headline & recap", key=f"{key}_historical_copy"):
+                historic = select_operation(history, f"{key}_historic")
+                if historic is not None:
+                    st.code(b.headline(historic, precision), language=None, wrap_lines=True)
+                    cv = b.comparison(ops, historic).set_index("field").loc["offer_cover"]
+                    comparison = ""
+                    if pd.notna(cv["Previous"]):
+                        comparison = (f" (prev. {b.format_metric(cv['Previous'], 'ratio')}, "
+                                      f"{int(cv['6-op n'])}-operation avg. {b.format_metric(cv['6-op avg'], 'ratio')})")
+                    recap = (
+                        f"BUYBACK: Treasury accepted {b.format_money(historic.total_par_amt_accepted, usd=True)} "
+                        f"of {b.format_money(historic.total_par_amt_offered, usd=True)} offered in its "
+                        f"{b.tenor_label(historic.security_type, historic.maturity_bucket)} "
+                        f"{historic.operation_type.lower()} buyback (max. {b.format_money(historic.max_par_amt_redeemed, usd=True)}). "
+                        f"Offer-to-cover was {b.format_metric(historic.offer_cover, 'ratio')}{comparison}, "
+                        f"while utilisation was {historic.utilisation:.2f}%. Treasury accepted "
+                        f"{int(historic.nbr_issues_accepted)} of {int(historic.nbr_issues_eligible)} eligible issues."
+                    )
+                    if historic.status in ("Below maximum", "Insufficient offers"):
+                        recap += f" Purchases fell short of the maximum by {b.format_money(historic.unused, usd=True)}."
+                    st.code(recap, language=None, wrap_lines=True)
+                    url = b.release_url(historic)
+                    if url:
+                        st.caption(f"[Official result PDF]({url})")
+    st.download_button("Download history CSV", history.to_csv(index=False).encode("utf-8"),
+        f"{key}_history.csv", "text/csv", key=f"{key}_csv_history")
 
 def cusips(ops):
     details = get_data(load_details,"CUSIP details")
@@ -297,42 +321,60 @@ def schedule_page(ops):
     if len(not_matched):
         st.warning(f"{len(not_matched)} completed operation(s) within the calendar window did not match the tentative schedule exactly. Actual purchases still include them.")
 
-st.title("US Treasury Buyback Monitor")
-st.caption("Official Treasury Fiscal Data • Modern buyback programme (2024–present)")
-a,c,d=st.columns([1,1,2])
-if a.button("Refresh Treasury data",type="primary"):
+heading, refresh = st.columns([5, 1], vertical_alignment="center")
+heading.title("US Treasury Buybacks")
+if refresh.button("Refresh data", width="stretch"):
     load_operations.clear()
     load_details.clear()
     load_schedule.clear()
     st.rerun()
-precision=c.selectbox("Offered headline precision", [1,2,3],format_func=lambda v:f"{v} decimal place"+("s" if v!=1 else ""),index=0)
-auto=d.checkbox("Auto-refresh every 60 seconds",value=False)
-with st.expander("How to read the buyback metrics"):
-    st.markdown("""
-- **Maximum purchase:** announced upper limit of par Treasury is prepared to repurchase.
-- **Offered / accepted:** total par submitted / bought. Amounts are face value, not cash outlay.
-- **Capacity utilisation:** accepted ÷ maximum. **Unused capacity:** maximum less accepted.
-- **Offer-to-cover:** offered ÷ accepted. **Offer-to-capacity:** offered ÷ maximum. A high value indicates selling interest, not Treasury demand.
-- **Offer acceptance rate:** accepted ÷ offered. **Issue acceptance rate:** accepted issues ÷ eligible issues.
-- **Below maximum:** accepted below maximum despite offers at least equal to maximum. **Insufficient offers:** offers below maximum and purchase below maximum. Neither flag alone explains why Treasury declined offers.
-- Historical comparisons use matching operation purpose, security type and maturity bucket; they exclude incomplete results and use only observations earlier than the selected operation. Blue is unusually high and orange unusually low; shortfalls are always highlighted. No ratio is shown when its denominator is zero.
-""")
-    st.markdown(f"[Treasury Fiscal Data]({b.SOURCE}) · [TreasuryDirect buyback announcements]({b.RELEASES})")
+
+precision = st.session_state.get("offered_precision", 1)
+auto = st.session_state.get("auto_refresh", False)
 
 @st.fragment(run_every=60 if auto else None)
 def dashboard():
     with st.spinner("Retrieving Treasury results..."):
-        result=get_data(load_operations,"operations",required=True)
-    ops,updated=result
-    last=ops.loc[ops.complete,"operation_date"].max()
-    st.caption(f"Last successful API retrieval: {updated:%d %b %Y %H:%M:%S %Z} • Latest completed operation: {last:%d %b %Y}. Publication timing depends on Treasury; refresh is not a guarantee of immediate release.")
-    tabs=st.tabs(["Overview","Liquidity support","Cash management","TIPS","CUSIP analysis","Schedule"])
-    for tab,title,key in zip(tabs[:4],["Overview","Liquidity support","Cash management","TIPS"],["all","liquidity","cash","tips"]):
-        with tab:
-            scope(ops,title,key,precision)
-    with tabs[4]:
-        cusips(ops)
-    with tabs[5]:
-        schedule_page(ops)
+        result = get_data(load_operations, "operations", required=True)
+    ops, updated = result
+    st.caption(f"Last API retrieval: {updated:%d %b %Y %H:%M:%S %Z} · [Treasury source]({b.SOURCE})")
+    liquidity, cash = st.tabs(["Liquidity support", "Cash management"])
+    with liquidity:
+        scope(ops, "Liquidity Support", "liquidity", precision)
+    with cash:
+        scope(ops, "Cash Management", "cash", precision)
+
+    with st.expander("Schedule, CUSIP analysis & downloads"):
+        analysis = st.radio(
+            "Additional analysis",
+            ["None", "Schedule & quarterly tracker", "CUSIP analysis", "Small value operations", "Download data"],
+            horizontal=True, key="additional_analysis", label_visibility="collapsed",
+        )
+        # Do not request extra datasets on initial load.
+        if analysis == "Schedule & quarterly tracker":
+            schedule_page(ops)
+        elif analysis == "CUSIP analysis":
+            cusips(ops)
+        elif analysis == "Small value operations":
+            scope(ops, "Small Value", "small_value", precision)
+        elif analysis == "Download data":
+            st.download_button("Download all operations CSV (raw USD)", ops.to_csv(index=False).encode("utf-8"),
+                "treasury_buybacks.csv", "text/csv", key="all_ops_download")
 
 dashboard()
+
+with st.expander("Settings & metric definitions"):
+    st.checkbox("Auto-refresh every 60 seconds", value=False, key="auto_refresh")
+    st.selectbox("Offered headline precision", [1, 2, 3], index=0,
+        format_func=lambda v: f"{v} decimal place" + ("s" if v != 1 else ""),
+        key="offered_precision")
+    st.markdown("""
+- **Max:** announced maximum purchase amount. Offered and accepted are par amounts, not cash outlay.
+- **Shortfall:** maximum less accepted. **Utilisation:** accepted ÷ maximum.
+- **Offer-to-cover:** offered ÷ accepted (selling interest, not Treasury demand).
+- **Issues:** accepted / eligible. **Offers below max:** offered below maximum and Treasury bought less than the maximum.
+- Historical comparisons match purpose, security and maturity bucket; incomplete results are excluded from comparisons.
+- Blue highlights readings above the prior 90th percentile; orange highlights readings below the 10th percentile (at least six observations), or a purchase shortfall.
+- API results may lag Treasury's actual release; verify against the official result PDF before publishing.
+""")
+    st.markdown(f"[Treasury Fiscal Data]({b.SOURCE}) · [Official announcements and results]({b.RELEASES})")
